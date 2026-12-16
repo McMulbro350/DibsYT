@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Dibs</title>
+<meta name="description" content="Save YouTube videos to watch later, in a library that looks like a streaming service.">
+<meta name="theme-color" content="#DADFD0" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1A1C16" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Dibs">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Caveat:wght@700&family=Fraunces:SOFT,opsz,wght@100,9..144,500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to your list</a>
+<div id="offlineBar" class="offline-bar" role="status" hidden>You're offline. Your list still works. Videos you downloaded in the YouTube app play from there.</div>
+
+<header class="top">
+  <div class="wrap top-inner">
+    <a class="logo" href="./" aria-label="Dibs, home">
+      <span class="logo-word">Dibs</span>
+      <svg class="logo-squiggle" viewBox="0 0 120 14" preserveAspectRatio="none" aria-hidden="true"><path d="M3 9c10-8 18 6 29-1s20-6 30 0 20 5 29-1 18-3 26 1" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round"/></svg>
+    </a>
+
+    <form id="addForm" class="add" autocomplete="off" novalidate>
+      <label class="sr" for="urlInput">YouTube link</label>
+      <input id="urlInput" name="url" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Paste a YouTube link, or drop one anywhere">
+      <button class="btn btn-red" type="submit">Save it</button>
+    </form>
+
+    <button class="btn btn-blue send-btn" id="phoneBtn" type="button">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="6.5" y="2.8" width="11" height="18.4" rx="2.6" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/><path d="M10.5 17.8h3" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>
+      <span>Send list</span>
+    </button>
+  </div>
+</header>
+
+<main id="main" class="wrap">
+  <div id="tip" class="note" hidden>
+    <p>On iPhone: tap Share, then Add to Home Screen. Dibs opens like a real app.</p>
+    <button class="note-x" id="tipClose" type="button" aria-label="Dismiss tip">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+
+  <section id="empty" class="empty" aria-labelledby="emptyTitle">
+    <svg class="empty-art" viewBox="0 0 240 200" role="img" aria-label="A doodled television with a red play button">
+      <path d="M96 34L74 8M134 34l26-26" class="s-edge" fill="none" stroke-width="6" stroke-linecap="round"/>
+      <rect x="24" y="36" width="192" height="130" rx="22" class="f-yellow s-edge" stroke-width="6"/>
+      <rect x="42" y="54" width="120" height="94" rx="12" class="f-blue s-edge" stroke-width="5"/>
+      <path d="M84 78l36 23-36 23z" class="f-red s-edge" stroke-width="5" stroke-linejoin="round"/>
+      <circle cx="190" cy="78" r="9" class="f-paper s-edge" stroke-width="4"/>
+      <circle cx="190" cy="112" r="9" class="f-paper s-edge" stroke-width="4"/>
+      <path d="M54 166v22M186 166v22" class="s-edge" fill="none" stroke-width="6" stroke-linecap="round"/>
+      <path d="M214 22l4 10 10 4-10 4-4 10-4-10-10-4 10-4z" class="f-red s-edge" stroke-width="3" stroke-linejoin="round"/>
+    </svg>
+    <div class="empty-body">
+      <h1 id="emptyTitle">Nothing saved yet</h1>
+      <p class="hand">Found something good? Call dibs.</p>
+      <ol class="steps">
+        <li><span class="step-n" aria-hidden="true">1</span><span>Copy a YouTube link, or grab a video's thumbnail.</span></li>
+        <li><span class="step-n" aria-hidden="true">2</span><span>Drop it anywhere on this page, or paste it in the bar up top.</span></li>
+        <li><span class="step-n" aria-hidden="true">3</span><span>Download it in the YouTube app on your phone, then tick it off here so you know it's ready offline.</span></li>
+      </ol>
+    </div>
+  </section>
+
+  <section id="hero" class="hero" aria-label="Tonight's pick" hidden></section>
+
+  <div id="toolbar" class="toolbar" hidden>
+    <div class="search">
+      <label class="sr" for="searchInput">Search your list</label>
+      <input id="searchInput" type="search" placeholder="Search titles and channels" autocomplete="off">
+    </div>
+    <div class="chips" role="group" aria-label="Show">
+      <button class="chip" type="button" data-filter="all" aria-pressed="true">All</button>
+      <button class="chip" type="button" data-filter="next" aria-pressed="false">Up next</button>
+      <button class="chip" type="button" data-filter="offline" aria-pressed="false">Offline</button>
+      <button class="chip" type="button" data-filter="watched" aria-pressed="false">Watched</button>
+    </div>
+    <div class="sort">
+      <label class="sr" for="sortSel">Sort by</label>
+      <select id="sortSel">
+        <option value="new">Newest first</option>
+        <option value="old">Oldest first</option>
+        <option value="creator">Creator A to Z</option>
+        <option value="title">Title A to Z</option>
+        <option value="manual" disabled>Playlist order</option>
+      </select>
+    </div>
+    <p id="stats" class="stats"></p>
+  </div>
+
+  <section id="lists" class="strip" aria-label="Playlists" hidden></section>
+  <section id="creators" class="strip" aria-label="Creators" hidden></section>
+  <div id="viewHead" class="view-head" hidden></div>
+
+  <div id="shelves"></div>
+  <div id="results" hidden></div>
+  <p id="noMatch" class="no-match hand" hidden>Nothing matches that. Try fewer words.</p>
+</main>
+
+<dialog id="player" aria-labelledby="pTitle">
+  <div class="player-frame" id="pFrame"></div>
+  <button class="btn btn-yellow x" id="pClose" type="button" aria-label="Close player">
+    <svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/></svg>
+  </button>
+  <div class="player-body">
+    <h2 id="pTitle"></h2>
+    <p id="pChannel" class="p-channel"></p>
+    <div class="p-actions">
+      <button class="btn btn-blue" id="pWatched" type="button" aria-pressed="false"></button>
+      <button class="btn btn-yellow" id="pDownloaded" type="button" aria-pressed="false"></button>
+      <a class="btn btn-paper" id="pOpen" target="_blank" rel="noopener"></a>
+      <button class="btn btn-ghost" id="pRemove" type="button"></button>
+    </div>
+    <div class="p-lists">
+      <p class="hand p-lists-label">Playlists</p>
+      <div id="pLists" class="p-list-chips"></div>
+    </div>
+    <p class="hand p-note">Won't play here? Open it in YouTube. To watch offline, download it in the YouTube app (needs Premium), then tick Downloaded so it shows under Offline.</p>
+  </div>
+</dialog>
+
+<dialog id="phoneDlg" aria-labelledby="phoneTitle">
+  <div class="dlg-body">
+    <div class="dlg-head">
+      <h2 id="phoneTitle">Move your list between devices</h2>
+      <button class="btn btn-yellow x-inline" id="phoneClose" type="button" aria-label="Close">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+
+    <section class="dlg-sec">
+      <h3>Copy your list</h3>
+      <p>Send the link to yourself (Notes, Messages, email). On the other device, open Dibs and paste it into the bar at the top. Videos merge in and nothing is overwritten.</p>
+      <div class="copy-row">
+        <label class="sr" for="linkField">List link</label>
+        <input id="linkField" type="text" readonly>
+        <button class="btn btn-red" id="copyLink" type="button">Copy link</button>
+      </div>
+      <p id="fileWarn" class="warn" hidden>You opened this from a file, so the link can't work yet. Put Dibs online first (see README), then come back.</p>
+    </section>
+
+    <section class="dlg-sec">
+      <h3>Backup</h3>
+      <div class="row-btns">
+        <button class="btn btn-paper" id="backupBtn" type="button">Download backup</button>
+        <label class="btn btn-paper" for="restoreFile">Restore from file</label>
+        <input id="restoreFile" class="sr" type="file" accept="application/json,.json">
+      </div>
+    </section>
+
+    <section class="dlg-sec" id="bmSec">
+      <h3>Save from YouTube in one click</h3>
+      <p>On a computer, drag this button to your bookmarks bar. Click it on any YouTube video to send it here.</p>
+      <a class="btn btn-yellow" id="bookmarklet" href="#" draggable="true">+ Dibs</a>
+    </section>
+  </div>
+</dialog>
+
+<dialog id="listDlg" aria-labelledby="listDlgTitle">
+  <form id="listForm" class="dlg-body" autocomplete="off">
+    <div class="dlg-head">
+      <h2 id="listDlgTitle">New playlist</h2>
+      <button class="btn btn-yellow x-inline" id="listClose" type="button" aria-label="Close">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+    <div class="field">
+      <label for="listName">Name</label>
+      <input id="listName" type="text" maxlength="40" placeholder="Sunday cooking, Road trip, Study music" required>
+    </div>
+    <fieldset class="swatches">
+      <legend class="sr">Color</legend>
+      <label class="sw c-red"><input type="radio" name="listColor" value="red"><span></span><b class="sr">Red</b></label>
+      <label class="sw c-blue"><input type="radio" name="listColor" value="blue"><span></span><b class="sr">Blue</b></label>
+      <label class="sw c-yellow"><input type="radio" name="listColor" value="yellow"><span></span><b class="sr">Yellow</b></label>
+    </fieldset>
+    <div class="row-btns form-btns">
+      <button class="btn btn-red" id="listSave" type="submit">Create</button>
+      <button class="btn btn-paper" id="listCancel" type="button">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="dock" class="dock" aria-hidden="true"></div>
+
+<div id="dropzone" class="dropzone" hidden aria-hidden="true">
+  <div class="drop-panel">
+    <svg class="drop-arrow" viewBox="0 0 90 90" aria-hidden="true"><path d="M14 8c32 3 58 20 52 52M50 46l16 20 20-14" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <p class="drop-big">Drop it to call dibs</p>
+    <p class="hand">links, thumbnails, titles, anything with a YouTube address</p>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>
