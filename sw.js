@@ -1,6 +1,6 @@
 /* Dibs service worker: keeps the app, fonts and thumbnails available offline.
    The video list itself lives in localStorage, so it always works offline. */
-const SHELL = 'dibs-shell-v2';
+const SHELL = 'dibs-shell-v3';
 const MEDIA = 'dibs-media-v1';
 const MEDIA_LIMIT = 400;
 const SHELL_FILES = [

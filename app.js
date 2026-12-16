@@ -1,13 +1,22 @@
 /* Dibs: a watch-later library for YouTube links.
-   Everything lives in this browser (localStorage). No account, no server. */
+   Your list lives in this browser. Turn on Sync to share it with your other devices
+   and with the Dibs button on YouTube. */
 (() => {
   'use strict';
 
   const ID_RE = /^[\w-]{11}$/;
   const KEY = 'dibs.v1';
+  const LKEY = 'dibs.lists.v1';
+  const TKEY = 'dibs.tomb.v1';
+  const SKEY = 'dibs.sync.v1';
   const TIP_KEY = 'dibs.tip.dismissed';
+  const PKEY = 'dibs.prefs.v1';
+  const DAY = 864e5;
+  const TTL = 3 * DAY;
+  const COLORS = ['red', 'blue', 'yellow'];
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+  const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   /* ---------- tiny DOM helper (text always goes in as text, never as HTML) ---------- */
   function h(tag, props = {}, ...kids) {
@@ -26,15 +35,13 @@
   }
 
   const SVG = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false">';
-  const STROKE = 'fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"';
+  const STROKE = 'fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"';
   const ICONS = {
     play: `${SVG}<path d="M8 4.8c0-1 1.1-1.6 1.9-1l9.4 6.6c.7.5.7 1.5 0 2l-9.4 6.6c-.8.6-1.9 0-1.9-1z" fill="currentColor"/></svg>`,
     check: `${SVG}<path d="M4.5 12.8l4.7 4.6L19.6 6.6" ${STROKE}/></svg>`,
-    down: `${SVG}<path d="M12 3.6v11.5M6.6 9.9l5.4 5.4 5.5-5.4M5 20h14" ${STROKE}/></svg>`,
     ext: `${SVG}<path d="M13.5 4.5H20v6.5M20 4.5l-9 9M17.5 14v4.5a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1H10" ${STROKE}/></svg>`,
     left: `${SVG}<path d="M14.5 5.5L8 12l6.5 6.5" ${STROKE}/></svg>`,
     right: `${SVG}<path d="M9.5 5.5L16 12l-6.5 6.5" ${STROKE}/></svg>`,
-    shuffle: `${SVG}<path d="M3.5 7.5h3c4 0 5 9 9 9H20M16.5 13.5l3.5 3-3.5 3M3.5 16.5h3c1.4 0 2.4-.9 3.2-2.2M20 7.5h-4.5c-1.6 0-2.7.7-3.6 1.8M16.5 4.5l3.5 3-3.5 3" ${STROKE}/></svg>`,
     plus: `${SVG}<path d="M12 5v14M5 12h14" ${STROKE}/></svg>`,
     pencil: `${SVG}<path d="M4.5 19.5l1-4L16.2 4.8a2.1 2.1 0 0 1 3 3L8.5 18.5z" ${STROKE}/></svg>`,
     trash: `${SVG}<path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l.9 12.5h9.2L17.5 7" ${STROKE}/></svg>`,
@@ -45,46 +52,72 @@
     return t.content.firstElementChild;
   }
 
-  /* ---------- storage ---------- */
-  function loadItems() {
-    try {
-      const data = JSON.parse(localStorage.getItem(KEY) || '[]');
-      return Array.isArray(data) ? data.filter((i) => i && ID_RE.test(i.id)) : [];
-    } catch { return []; }
-  }
-  function save() { try { localStorage.setItem(KEY, JSON.stringify(items)); } catch { /* storage blocked: list lasts this session */ } }
+  const fmtTime = (s) => {
+    s = Math.max(0, Math.floor(s));
+    const hh = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60), ss = String(s % 60).padStart(2, '0');
+    return hh ? `${hh}:${String(mm).padStart(2, '0')}:${ss}` : `${mm}:${ss}`;
+  };
 
-  const LKEY = 'dibs.lists.v1';
-  const COLORS = ['red', 'blue', 'yellow'];
-  function loadLists() {
-    try {
-      const d = JSON.parse(localStorage.getItem(LKEY) || '[]');
-      if (!Array.isArray(d)) return [];
-      return d.filter((l) => l && typeof l.id === 'string' && typeof l.name === 'string').map((l) => ({
-        id: l.id, name: l.name.slice(0, 40), color: COLORS.includes(l.color) ? l.color : 'red',
-        ids: Array.isArray(l.ids) ? l.ids.filter((x) => ID_RE.test(x)) : [],
-      }));
-    } catch { return []; }
+  /* ---------- storage ---------- */
+  const readJSON = (k, fallback) => { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? fallback : v; } catch { return fallback; } };
+  const writeJSON = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* storage blocked: list lasts this session */ } };
+
+  function loadItems() {
+    const d = readJSON(KEY, []);
+    return Array.isArray(d) ? d.filter((i) => i && ID_RE.test(i.id)) : [];
   }
-  function saveLists() { try { localStorage.setItem(LKEY, JSON.stringify(lists)); } catch { /* storage blocked */ } }
+  function loadLists() {
+    const d = readJSON(LKEY, []);
+    if (!Array.isArray(d)) return [];
+    return d.filter((l) => l && typeof l.id === 'string' && typeof l.name === 'string').map((l) => ({
+      id: l.id, name: l.name.slice(0, 40), color: COLORS.includes(l.color) ? l.color : 'red',
+      ids: Array.isArray(l.ids) ? l.ids.filter((x) => ID_RE.test(x)) : [], u: l.u || 0, _h: l._h,
+    }));
+  }
+
+  // Auto-clear: a video lives 3 days from when it was added, unless it is Downloaded or in a playlist.
+  // `since` is when this version first ran here, so videos saved earlier get a fresh 3 days.
+  let prefs = readJSON(PKEY, null);
+  if (!prefs || !prefs.since) { prefs = { since: Date.now(), expire: !prefs || prefs.expire !== false }; writeJSON(PKEY, prefs); }
 
   let items = loadItems();
   let lists = loadLists();
+  let tombs = readJSON(TKEY, null) || { i: {}, l: {} };
+  let sync = readJSON(SKEY, null) || { code: '', at: 0 };
+  let tab = 'home';        // home | lists | creators
   let sort = 'new';        // new | old | creator | title | manual (playlist order)
-  let creator = null;      // channel name being browsed
+  let creator = null;      // creator being browsed
   let listId = null;       // playlist being browsed
-  let animate = false;     // play the card entrance once after a view change
   let filter = 'all';
   let query = '';
   let heroPick = null;
-  let heroId = null;
   let currentId = null;
+  let animate = false;
   const inflight = new Set();
 
   const get = (id) => items.find((i) => i.id === id);
   const getList = (id) => lists.find((l) => l.id === id);
-  const byNewest = () => [...items].sort((a, b) => b.added - a.added);
   const newId = () => 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const kept = (i) => !!i.downloaded || lists.some((l) => l.ids.includes(i.id));
+  const msLeft = (i) => Math.max(i.added || 0, prefs.since) + TTL - Date.now();
+  const clearsSoon = (i) => prefs.expire && !kept(i) && msLeft(i) <= DAY;
+  const inProgress = (i) => (i.t || 0) > 5 && !i.watched;
+  const byNewest = () => [...items].sort((a, b) => b.added - a.added);
+
+  // Every change stamps the records that differ from before, so sync knows which edit is newest.
+  const hk = (i) => [i.title, i.channel, i.watched ? 1 : 0, i.downloaded ? 1 : 0, i.t || 0, i.dur || 0, i.added].join('\u0001');
+  const lk = (l) => [l.name, l.color, l.ids.join(',')].join('\u0001');
+  function stamp() {
+    const now = Date.now();
+    for (const i of items) { const k = hk(i); if (i._h !== k) { i._h = k; i.u = now; } }
+    for (const l of lists) { const k = lk(l); if (l._h !== k) { l._h = k; l.u = now; } }
+  }
+  function persist() {
+    writeJSON(KEY, items); writeJSON(LKEY, lists); writeJSON(TKEY, tombs);
+  }
+  function commit() { stamp(); persist(); scheduleSync(); }
+  const save = commit;
+  const saveLists = commit;
 
   /* ---------- reading YouTube links ---------- */
   function idFromToken(raw) {
@@ -112,6 +145,13 @@
       if (id && !out.includes(id)) out.push(id);
     }
     return out;
+  }
+  // A link with a time (?t=95, &t=1m5s, #t=95) remembers where to start.
+  function startFromText(text) {
+    const m = String(text).match(/[?&#]t=(\d+h)?(\d+m)?(\d+)?s?(?=[&#\s]|$)/);
+    if (!m) return 0;
+    const [, hh, mm, ss] = m;
+    return (parseInt(hh || 0, 10) * 3600) + (parseInt(mm || 0, 10) * 60) + parseInt(ss || 0, 10) || 0;
   }
 
   /* ---------- list moving: link codes ---------- */
@@ -151,7 +191,8 @@
       } else {
         items.push({
           id: r.id, title: r.title || '', channel: r.channel || '',
-          added: r.added || Date.now(), watched: !!r.watched, downloaded: !!r.downloaded,
+          added: (r.added && Date.now() - r.added < TTL) ? r.added : Date.now(), watched: !!r.watched, downloaded: !!r.downloaded,
+          t: r.t || 0, dur: r.dur || 0,
         });
         added++;
       }
@@ -184,9 +225,9 @@
         const d = decodeList(imp[1]);
         const n = mergeIn(d.rows);
         const m = mergeLists(d.lists);
-        save(); saveLists(); render(); hydrate();
+        save(); render(); hydrate();
         toast(n || m
-          ? `Brought in ${n} ${n === 1 ? 'video' : 'videos'}${m ? ` and ${m} ${m === 1 ? 'playlist' : 'playlists'}` : ''}.`
+          ? `Brought in ${plural(n, 'video', 'videos')}${m ? ` and ${plural(m, 'playlist', 'playlists')}` : ''}.`
           : 'Everything in that list is already here.');
         return true;
       } catch {
@@ -196,20 +237,21 @@
     }
     const ids = idsFromText(text);
     if (!ids.length) { toast("That doesn't look like a YouTube video link."); return false; }
+    const start = ids.length === 1 ? startFromText(text) : 0;
     let fresh = 0, dupes = 0;
     const now = Date.now();
     ids.forEach((id, k) => {
       if (get(id)) dupes++;
-      else { items.push({ id, title: '', channel: '', added: now - k, watched: false, downloaded: false }); fresh++; }
+      else { items.push({ id, title: '', channel: '', added: now - k, watched: false, downloaded: false, t: start > 5 ? start : 0, dur: 0 }); fresh++; }
     });
     save(); render(); hydrate();
     toast(fresh
-      ? `Saved ${fresh} ${fresh === 1 ? 'video' : 'videos'}.${dupes ? ` ${dupes} already on your list.` : ''}`
+      ? `Saved ${fresh === 1 ? 'it' : fresh + ' videos'}.${dupes ? ` ${dupes} already on your list.` : ''}`
       : 'Already on your list.');
     return true;
   }
 
-  /* ---------- titles and channels (YouTube's oEmbed, then a backup) ---------- */
+  /* ---------- titles and creators (YouTube's oEmbed, then a backup) ---------- */
   async function fetchMeta(id) {
     const watch = `https://www.youtube.com/watch?v=${id}`;
     const endpoints = [
@@ -228,7 +270,7 @@
   }
   async function hydrate() {
     if (!navigator.onLine) return;
-    const todo = items.filter((i) => !i.title && (i.fails || 0) < 3 && !inflight.has(i.id)).slice(0, 60);
+    const todo = items.filter((i) => (!i.title || !i.channel) && (i.fails || 0) < 3 && !inflight.has(i.id)).slice(0, 60);
     let k = 0;
     const worker = async () => {
       while (k < todo.length) {
@@ -236,18 +278,169 @@
         inflight.add(it.id);
         const m = await fetchMeta(it.id);
         inflight.delete(it.id);
-        if (m) { it.title = m.title; it.channel = m.channel; } else { it.fails = (it.fails || 0) + 1; }
+        if (m) { it.title = it.title || m.title; it.channel = it.channel || m.channel; } else { it.fails = (it.fails || 0) + 1; }
         save(); scheduleRender();
       }
     };
     await Promise.all([worker(), worker(), worker()]);
   }
 
-  /* ---------- rendering ---------- */
+  /* ---------- sync ---------- */
+  let syncTimer = 0, syncing = false, syncAgain = false;
+  const syncState = { text: '', bad: false };
+  const pubItem = (i) => ({ id: i.id, title: i.title || '', channel: i.channel || '', added: i.added || 0, watched: !!i.watched, downloaded: !!i.downloaded, t: i.t || 0, dur: i.dur || 0, u: i.u || 0 });
+  const pubList = (l) => ({ id: l.id, name: l.name, color: l.color, ids: l.ids, u: l.u || 0 });
+
+  function scheduleSync(delay = 2500) {
+    if (!sync.code) return;
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(syncNow, delay);
+  }
+
+  async function syncCall(body) {
+    const r = await fetch('/api/sync', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-dibs-key': sync.code },
+      body: JSON.stringify(body),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `http_${r.status}`);
+    return j.data;
+  }
+
+  async function syncNow() {
+    if (!sync.code || !navigator.onLine) return;
+    if (syncing) { syncAgain = true; return; }
+    syncing = true;
+    syncState.text = 'Syncing…'; syncState.bad = false; paintSync();
+    try {
+      stamp(); persist();
+      const sentI = new Map(items.map((i) => [i.id, hk(i)]));
+      const sentL = new Map(lists.map((l) => [l.id, lk(l)]));
+      const data = await syncCall({ op: 'merge', data: { items: items.map(pubItem), lists: lists.map(pubList), tombs: tombs.i, ltombs: tombs.l } });
+      adopt(data, sentI, sentL);
+      sync.at = Date.now(); writeJSON(SKEY, sync);
+      syncState.text = ''; syncState.bad = false;
+    } catch (e) {
+      syncState.bad = true;
+      syncState.text = e.message === 'not_configured' ? 'Sync is not set up on the server yet.' : "Couldn't sync. It will try again.";
+    } finally {
+      syncing = false; paintSync();
+      if (syncAgain) { syncAgain = false; scheduleSync(800); }
+    }
+  }
+
+  // Take the merged list back, but keep anything edited here while the request was in flight.
+  function adopt(d, sentI, sentL) {
+    const mineI = new Map(items.map((i) => [i.id, i]));
+    const mineL = new Map(lists.map((l) => [l.id, l]));
+    const next = [];
+    for (const r of d.items || []) {
+      if (tombs.i[r.id] && tombs.i[r.id] > (r.u || 0)) continue;
+      const mine = mineI.get(r.id);
+      if (mine && hk(mine) !== sentI.get(r.id)) { next.push(mine); continue; }
+      const it = { title: '', channel: '', added: Date.now(), watched: false, downloaded: false, t: 0, dur: 0, ...r, fails: mine ? mine.fails : 0 };
+      it._h = hk(it);
+      next.push(it);
+    }
+    for (const mine of items) if (!sentI.has(mine.id) && !next.some((x) => x.id === mine.id)) next.push(mine);
+    items = next;
+
+    const nextL = [];
+    for (const r of d.lists || []) {
+      if (tombs.l[r.id] && tombs.l[r.id] > (r.u || 0)) continue;
+      const mine = mineL.get(r.id);
+      if (mine && lk(mine) !== sentL.get(r.id)) { nextL.push(mine); continue; }
+      const l = { ...r, ids: (r.ids || []).filter((x) => items.some((i) => i.id === x)) };
+      l._h = lk(l);
+      nextL.push(l);
+    }
+    for (const mine of lists) if (!sentL.has(mine.id) && !nextL.some((x) => x.id === mine.id)) nextL.push(mine);
+    lists = nextL;
+    tombs = { i: d.tombs || {}, l: d.ltombs || {} };
+    persist();
+    if (!dragging()) scheduleRender();
+  }
+
+  const genCode = () => {
+    const a = new Uint8Array(20);
+    crypto.getRandomValues(a);
+    const al = 'abcdefghjkmnpqrstuvwxyz23456789';
+    return [...a].map((x) => al[x % al.length]).join('');
+  };
+  const prettyCode = (c) => c.match(/.{1,5}/g).join('-');
+  const cleanCode = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+
+  function paintSync() {
+    $('#syncDot').hidden = !(sync.code && syncState.bad);
+    renderSyncSection();
+  }
+  function renderSyncSection() {
+    const sec = $('#syncSec');
+    if (!sec || !menuDlg.open) return;
+    const nodes = [h('h3', {}, 'Sync')];
+    if (!sync.code) {
+      nodes.push(
+        h('p', {}, 'Keep one list on your phone, your computer and the YouTube button. Resume times sync too.'),
+        h('div', { class: 'row-btns' }, h('button', { class: 'btn btn-red', type: 'button', onclick: turnOnSync }, 'Turn on sync')),
+        h('form', { class: 'copy-row join', onsubmit: joinSync },
+          h('label', { class: 'sr', for: 'joinCode' }, 'Sync code'),
+          h('input', { id: 'joinCode', type: 'text', placeholder: 'Have a code? Paste it here', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off' }),
+          h('button', { class: 'btn btn-paper', type: 'submit' }, 'Connect')));
+    } else {
+      const when = sync.at ? new Date(sync.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : 'not yet';
+      nodes.push(
+        h('p', {}, 'Sync is on. Paste this code into Dibs on your other devices and into the Dibs extension.'),
+        h('div', { class: 'copy-row' },
+          h('label', { class: 'sr', for: 'codeField' }, 'Your sync code'),
+          h('input', { id: 'codeField', type: 'text', readonly: true, value: prettyCode(sync.code) }),
+          h('button', { class: 'btn btn-red', type: 'button', onclick: async () => toast((await copyText(prettyCode(sync.code), $('#codeField'))) ? 'Code copied.' : 'Select the code and copy it.') }, 'Copy')),
+        h('p', { class: syncState.bad ? 'warn' : 'p-hint' }, syncState.text || `Last synced ${when}.`),
+        h('div', { class: 'row-btns' },
+          h('button', { class: 'btn btn-paper', type: 'button', onclick: () => { syncNow(); } }, 'Sync now'),
+          h('button', { class: 'btn btn-ghost', type: 'button', onclick: turnOffSync }, 'Turn off on this device')));
+    }
+    sec.replaceChildren(...nodes);
+  }
+  async function connectWith(code) {
+    sync = { code, at: 0 }; writeJSON(SKEY, sync);
+    await syncNow();
+    if (syncState.bad) { renderSyncSection(); return; }
+    render(); hydrate();
+    toast('Sync is on.');
+  }
+  async function turnOnSync() {
+    sync = { code: genCode(), at: 0 }; writeJSON(SKEY, sync);
+    await syncNow();
+    if (syncState.bad && syncState.text.includes('not set up')) {
+      sync = { code: '', at: 0 }; writeJSON(SKEY, sync);
+      syncState.bad = false; syncState.text = '';
+      renderSyncSection();
+      toast('Sync is not set up on the server yet. See the README, step 1.');
+      return;
+    }
+    renderSyncSection(); toast('Sync is on. Copy your code.');
+  }
+  function joinSync(e) {
+    e.preventDefault();
+    const code = cleanCode($('#joinCode').value);
+    if (code.length < 16) { toast('That code looks too short. Copy the whole thing.'); return; }
+    connectWith(code);
+  }
+  function turnOffSync() {
+    sync = { code: '', at: 0 }; writeJSON(SKEY, sync);
+    syncState.text = ''; syncState.bad = false; paintSync();
+    toast('Sync is off here. Your list stays on this device.');
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleSync(400); });
+  setInterval(() => { if (!document.hidden && !dragging() && !syncing) scheduleSync(0); }, 60000);
+
+  /* ---------- rendering pieces ---------- */
   let raf = 0;
   function scheduleRender() { cancelAnimationFrame(raf); raf = requestAnimationFrame(render); }
 
   function titleOf(it) { return it.title || ((it.fails || 0) >= 3 ? 'Untitled video' : 'Loading title…'); }
+  const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
 
   function thumbImg(id, big) {
     const hq = `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
@@ -260,17 +453,24 @@
     return img;
   }
 
+  function progressBar(it) {
+    if (!inProgress(it) || !it.dur) return null;
+    return h('span', { class: 'prog' }, h('i', { style: `width:${Math.min(100, Math.max(3, Math.round((it.t / it.dur) * 100)))}%` }));
+  }
+
   function card(it, k = 0) {
     const title = titleOf(it);
     return h('button', { class: `card${it.watched ? ' is-watched' : ''}`, type: 'button', 'data-play': it.id, style: `--i:${Math.min(k, 14)}`, draggable: 'false', 'aria-label': `Play ${title}` },
       h('span', { class: 'thumb' },
         thumbImg(it.id, false),
         h('span', { class: 'badges' },
-          it.watched ? h('span', { class: 'badge badge-watched' }, icon('check'), 'Watched') : null,
-          it.downloaded ? h('span', { class: 'badge badge-offline' }, icon('down'), 'Offline') : null),
-        h('span', { class: 'playbtn' }, icon('play'))),
+          it.watched ? h('span', { class: 'badge badge-watched' }, icon('check')) : null,
+          it.downloaded ? h('span', { class: 'badge badge-offline' }, 'Downloaded') : null,
+          clearsSoon(it) ? h('span', { class: 'badge badge-soon' }, 'Last day') : null),
+        h('span', { class: 'playbtn' }, icon('play')),
+        progressBar(it)),
       h('span', { class: 'c-title' }, title),
-      h('span', { class: 'c-sub' }, it.channel || ' '));
+      h('span', { class: 'c-sub' }, it.channel || ' '));
   }
 
   function shelf(title, list) {
@@ -282,66 +482,50 @@
     return h('section', { class: 'shelf', 'aria-label': title }, h('h2', { class: 'shelf-title' }, title), wrap);
   }
   function scrollRail(rail, dir) {
-    const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    rail.scrollBy({ left: dir * rail.clientWidth * 0.85, behavior: reduce ? 'auto' : 'smooth' });
+    rail.scrollBy({ left: dir * rail.clientWidth * 0.85, behavior: reduceMotion() ? 'auto' : 'smooth' });
   }
   function markScrollable() {
     $$('.rail-wrap').forEach((w) => w.classList.toggle('can-scroll', $('.rail', w).scrollWidth > $('.rail', w).clientWidth + 4));
   }
 
   function pickFeatured() {
+    const going = items.filter(inProgress).sort((a, b) => (b.u || 0) - (a.u || 0));
+    if (going.length) return { it: going[0], resume: true };
     const unwatched = byNewest().filter((i) => !i.watched);
     const pool = unwatched.length ? unwatched : byNewest();
     if (!pool.length) return null;
-    if (heroPick && pool.some((i) => i.id === heroPick)) return get(heroPick);
-    return pool[Math.floor(Date.now() / 864e5) % pool.length];
-  }
-  function shuffleHero() {
-    const unwatched = items.filter((i) => !i.watched);
-    const pool = unwatched.length ? unwatched : items;
-    if (pool.length < 2) { toast("That's the only one on your list so far."); return; }
-    let next;
-    do { next = pool[Math.floor(Math.random() * pool.length)]; } while (next.id === heroId);
-    heroPick = next.id;
-    render();
+    const keep = heroPick && pool.find((i) => i.id === heroPick);
+    return { it: keep || pool[Math.floor(Date.now() / 864e5) % pool.length], resume: false };
   }
 
   function renderHero(el) {
     const pick = pickFeatured();
     if (!pick) { el.replaceChildren(); return; }
-    heroId = pick.id;
-    const title = titleOf(pick);
+    const { it, resume } = pick;
+    const title = titleOf(it);
     el.replaceChildren(
       h('div', { class: 'hero-copy' },
-        h('p', { class: 'hand hero-note' }, "tonight's pick"),
+        h('p', { class: 'hand hero-note' }, resume ? 'pick up where you left off' : "tonight's pick"),
         h('h1', { class: 'hero-title' }, title),
-        h('p', { class: 'hero-channel' }, pick.channel || ' '),
+        h('p', { class: 'hero-channel' }, it.channel || ' '),
         h('div', { class: 'hero-actions' },
-          h('button', { class: 'btn btn-red btn-big', type: 'button', 'data-play': pick.id }, icon('play'), 'Play'),
-          h('button', { class: 'btn btn-yellow btn-big', type: 'button', onclick: shuffleHero }, icon('shuffle'), 'Another one'))),
+          h('button', { class: 'btn btn-red btn-big', type: 'button', 'data-play': it.id }, icon('play'), resume ? `Resume at ${fmtTime(it.t)}` : 'Play'))),
       h('div', { class: 'hero-media' },
-        h('button', { class: 'hero-frame', type: 'button', 'data-play': pick.id, 'aria-label': `Play ${title}` },
-          thumbImg(pick.id, true),
-          h('span', { class: 'playbtn big' }, icon('play')))));
+        h('button', { class: 'hero-frame', type: 'button', 'data-play': it.id, 'aria-label': `Play ${title}` },
+          thumbImg(it.id, true),
+          h('span', { class: 'playbtn big' }, icon('play')),
+          progressBar(it))));
   }
 
   function renderShelves() {
     const all = byNewest();
     const shelves = [];
-    const next = all.filter((i) => !i.watched);
+    const going = all.filter(inProgress).sort((a, b) => (b.u || 0) - (a.u || 0));
+    if (going.length) shelves.push(shelf('Continue watching', going));
+    const next = all.filter((i) => !i.watched && !inProgress(i));
     if (next.length) shelves.push(shelf('Up next', next));
     const off = all.filter((i) => i.downloaded);
-    if (off.length) shelves.push(shelf('Ready offline', off));
-    const byChan = new Map();
-    for (const i of all) {
-      if (!i.channel) continue;
-      if (!byChan.has(i.channel)) byChan.set(i.channel, []);
-      byChan.get(i.channel).push(i);
-    }
-    [...byChan].filter(([, l]) => l.length >= 2).sort((a, b) => b[1].length - a[1].length).slice(0, 5)
-      .forEach(([c, l]) => shelves.push(shelf(`More from ${c}`, l)));
-    const seen = all.filter((i) => i.watched);
-    if (seen.length) shelves.push(shelf('Watched', seen));
+    if (off.length) shelves.push(shelf('Downloaded', off));
     $('#shelves').replaceChildren(...shelves);
   }
 
@@ -376,34 +560,25 @@
 
   function plTile(l) {
     const have = l.ids.map(get).filter(Boolean);
-    return h('button', {
-      class: `pl-tile c-${l.color}`, type: 'button', 'data-list': l.id,
-      'aria-label': `Open playlist ${l.name}, ${have.length} ${have.length === 1 ? 'video' : 'videos'}`,
-    },
+    return h('button', { class: `pl-tile c-${l.color}`, type: 'button', 'data-list': l.id, 'aria-label': `Open playlist ${l.name}, ${plural(have.length, 'video', 'videos')}` },
       h('span', { class: 'pl-text' },
         h('span', { class: 'pl-name' }, l.name),
-        h('span', { class: 'pl-count' }, `${have.length} ${have.length === 1 ? 'video' : 'videos'}`)),
+        h('span', { class: 'pl-count' }, plural(have.length, 'video', 'videos'))),
       have.length ? h('span', { class: 'pl-pic' }, thumbImg(have[0].id, false)) : h('span', { class: 'pl-pic is-empty' }, icon('plus')));
   }
-
-  function renderStrips() {
-    $('#lists').replaceChildren(
-      h('div', { class: 'strip-head' },
-        h('h2', { class: 'shelf-title' }, 'Playlists'),
-        h('span', { class: 'hand strip-hint' }, 'hold a video, drag it onto one')),
-      h('div', { class: 'rail rail-tiles' },
-        lists.map(plTile),
-        h('button', { class: 'pl-tile pl-new', type: 'button', 'data-newlist': '1' }, icon('plus'), 'New playlist')));
-
+  function renderListTiles() {
+    $('#listTiles').replaceChildren(
+      ...lists.map(plTile),
+      h('button', { class: 'pl-tile pl-new', type: 'button', 'data-newlist': '1' }, icon('plus'), 'New playlist'));
+  }
+  function renderCreatorTiles() {
     const cr = creatorsList();
-    $('#creators').hidden = !cr.length;
-    $('#creators').replaceChildren(
-      h('div', { class: 'strip-head' }, h('h2', { class: 'shelf-title' }, 'Creators')),
-      h('div', { class: 'rail rail-tiles' }, cr.map(([n, c]) =>
-        h('button', { class: `cr-chip c-${tint(n)}`, type: 'button', 'data-creator': n, 'aria-pressed': String(creator === n) },
-          h('span', { class: 'cr-av', 'aria-hidden': 'true' }, initial(n)),
-          h('span', { class: 'cr-name' }, n),
-          h('span', { class: 'cr-n' }, String(c))))));
+    $('#creatorTiles').replaceChildren(...(cr.length
+      ? cr.map(([n, c]) => h('button', { class: `cr-chip c-${tint(n)}`, type: 'button', 'data-creator': n },
+        h('span', { class: 'cr-av', 'aria-hidden': 'true' }, initial(n)),
+        h('span', { class: 'cr-name' }, n),
+        h('span', { class: 'cr-n' }, String(c))))
+      : [h('p', { class: 'hand' }, 'Creators show up once your titles have loaded.')]));
   }
 
   let delTimer = 0;
@@ -417,9 +592,8 @@
       el.replaceChildren(
         h('button', { class: 'btn btn-paper', type: 'button', onclick: () => setView() }, icon('left'), 'Back'),
         h('div', { class: 'vh-text' },
-          h('p', { class: 'hand vh-note' }, 'playlist'),
           h('h2', { class: 'vh-title' }, l.name),
-          h('p', { class: 'vh-sub' }, `${n} ${n === 1 ? 'video' : 'videos'}`)),
+          h('p', { class: 'vh-sub' }, plural(n, 'video', 'videos'))),
         h('div', { class: 'vh-actions' },
           h('button', { class: 'btn btn-yellow', type: 'button', onclick: () => openListDlg({ id: l.id }) }, icon('pencil'), 'Rename'),
           h('button', {
@@ -438,9 +612,8 @@
       el.replaceChildren(
         h('button', { class: 'btn btn-paper', type: 'button', onclick: () => setView() }, icon('left'), 'Back'),
         h('div', { class: 'vh-text' },
-          h('p', { class: 'hand vh-note' }, 'creator'),
           h('h2', { class: 'vh-title' }, creator),
-          h('p', { class: 'vh-sub' }, `${n} ${n === 1 ? 'video' : 'videos'} saved`)));
+          h('p', { class: 'vh-sub' }, plural(n, 'video', 'videos'))));
     } else {
       el.hidden = true; el.replaceChildren();
     }
@@ -469,12 +642,19 @@
   function setView(next = {}) {
     listId = next.listId || null;
     creator = next.creator || null;
+    if (listId) tab = 'lists';
+    if (creator) tab = 'creators';
     sort = listId ? 'manual' : (sort === 'manual' ? 'new' : sort);
     if (listId || creator) { filter = 'all'; query = ''; $('#searchInput').value = ''; syncChips(); }
     animate = true;
     render();
-    if (listId || creator) $('#viewHead').scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
-    else window.scrollTo({ top: 0 });
+    window.scrollTo({ top: 0, behavior: reduceMotion() ? 'auto' : 'smooth' });
+  }
+  function setTab(t) {
+    tab = t; listId = null; creator = null;
+    if (sort === 'manual') sort = 'new';
+    animate = true;
+    render();
   }
 
   function render() {
@@ -482,33 +662,42 @@
     if (listId && !getList(listId)) listId = null;
     if (creator && !items.some((i) => i.channel === creator)) creator = null;
     if (sort === 'manual' && !listId) sort = 'new';
-    const browsing = has && filter === 'all' && !query && !creator && !listId && sort === 'new';
-    $('#empty').hidden = has;
-    $('#toolbar').hidden = !has;
-    $('#lists').hidden = !has;
-    $('#hero').hidden = !browsing;
-    $('#shelves').hidden = !browsing;
-    $('#results').hidden = browsing || !has;
-    $('#noMatch').hidden = true;
 
+    const inView = !!(listId || creator);
+    const filtering = !!query || filter !== 'all' || (sort !== 'new' && sort !== 'manual');
+    if (!inView && filtering) tab = 'home';
+
+    const mode = !has ? 'empty'
+      : inView || filtering ? 'results'
+        : tab === 'lists' ? 'lists'
+          : tab === 'creators' ? 'creators' : 'home';
+
+    $('#empty').hidden = has;
+    $('#tabs').hidden = !has;
+    $('#hero').hidden = mode !== 'home';
+    $('#shelves').hidden = mode !== 'home';
+    $('#listTiles').hidden = mode !== 'lists';
+    $('#creatorTiles').hidden = mode !== 'creators';
+    $('#results').hidden = mode !== 'results';
+    $('#noMatch').hidden = true;
+    $('#viewHead').hidden = !inView;
     if (!has) {
-      $('#hero').replaceChildren(); $('#shelves').replaceChildren(); $('#results').replaceChildren();
-      $('#creators').hidden = true; $('#viewHead').hidden = true;
+      for (const s of ['#hero', '#shelves', '#listTiles', '#creatorTiles', '#results', '#viewHead']) $(s).replaceChildren();
+      $('#searchRow').hidden = true; $('#optsRow').hidden = true;
       return;
     }
-    const off = items.filter((i) => i.downloaded).length;
-    const left = items.filter((i) => !i.watched).length;
-    $('#stats').textContent = `${items.length} saved · ${left} to watch · ${off} ready offline`;
+
+    $$('.tab-btn').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.tab === tab)));
     $('#sortSel').value = sort;
     $('#sortSel').querySelector('[value="manual"]').disabled = !listId;
+    $('#optsDot').hidden = !(filter !== 'all' || (sort !== 'new' && sort !== 'manual'));
+    $('#searchBtn').classList.toggle('on', !!query);
 
-    renderStrips();
     renderViewHead();
-
-    if (browsing) {
-      renderHero($('#hero'));
-      renderShelves();
-    } else {
+    if (mode === 'home') { renderHero($('#hero')); renderShelves(); }
+    else if (mode === 'lists') renderListTiles();
+    else if (mode === 'creators') renderCreatorTiles();
+    else {
       let pool = listId ? getList(listId).ids.map(get).filter(Boolean) : items;
       if (creator) pool = pool.filter((i) => i.channel === creator);
       const found = sorted(pool.filter(matches));
@@ -516,12 +705,12 @@
       const nm = $('#noMatch');
       nm.hidden = found.length > 0;
       nm.textContent = listId && !pool.length
-        ? 'Nothing in here yet. Go back, then hold a video and drag it onto this playlist.'
-        : 'Nothing matches that. Try fewer words.';
+        ? 'Nothing in here yet. Hold a video and drag it onto this playlist.'
+        : 'Nothing matches that.';
     }
     if (animate) {
       animate = false;
-      const boxes = [$('#results'), $('#shelves')];
+      const boxes = [$('#results'), $('#shelves'), $('#listTiles'), $('#creatorTiles')];
       boxes.forEach((b) => b.classList.add('enter'));
       setTimeout(() => boxes.forEach((b) => b.classList.remove('enter')), 800);
     }
@@ -549,7 +738,9 @@
   }
   function deleteList(lid) {
     const l = getList(lid); if (!l) return;
-    lists = lists.filter((x) => x.id !== lid); saveLists();
+    lists = lists.filter((x) => x.id !== lid);
+    tombs.l[lid] = Date.now();
+    saveLists();
     setView();
     toast(`Deleted ${l.name}. Your videos are still saved.`);
   }
@@ -606,17 +797,26 @@
 
   /* ---------- player ---------- */
   const dlg = $('#player');
+  let ytp = null, ytTimer = 0, playerSeq = 0;
 
   function setToggle(btn, on, ico, offLabel, onLabel) {
     btn.setAttribute('aria-pressed', String(on));
     btn.replaceChildren(ico, on ? onLabel : offLabel);
   }
+  function ytLink(it) {
+    return `https://youtu.be/${it.id}${inProgress(it) ? `?t=${it.t}` : ''}`;
+  }
   function syncPlayerButtons() {
     if (!currentId) return;
     const it = get(currentId);
     if (!it) return;
-    setToggle($('#pWatched'), it.watched, icon('check'), 'Mark as watched', 'Watched');
-    setToggle($('#pDownloaded'), it.downloaded, icon('down'), 'Mark as downloaded', 'Downloaded');
+    setToggle($('#pWatched'), it.watched, icon('check'), 'Mark watched', 'Watched');
+    setToggle($('#pDownloaded'), it.downloaded, icon('check'), 'I downloaded it', 'Downloaded');
+    $('#pOpen').href = ytLink(it);
+    const left = msLeft(it);
+    $('#pKeep').textContent = !prefs.expire ? 'Download it in the YouTube app (needs Premium), then tick this so it shows under Downloaded.'
+      : kept(it) ? 'This stays until you untick Downloaded and take it out of playlists.'
+      : `Clears in ${left <= DAY ? 'under a day' : Math.ceil(left / DAY) + ' days'}. Download it in the YouTube app, then tick this to keep it.`;
     renderPlayerLists();
   }
 
@@ -625,58 +825,133 @@
     clearTimeout(removeTimer);
     const b = $('#pRemove');
     delete b.dataset.armed;
-    b.replaceChildren(icon('trash'), 'Remove');
+    b.replaceChildren(icon('trash'), 'Remove from Dibs');
+  }
+
+  let ytLoad = null;
+  function loadYT() {
+    if (window.YT && window.YT.Player) return Promise.resolve(true);
+    if (!ytLoad) {
+      ytLoad = new Promise((resolve) => {
+        const done = (ok) => { if (!ok) ytLoad = null; resolve(ok); };
+        const prev = window.onYouTubeIframeAPIReady;
+        window.onYouTubeIframeAPIReady = () => { if (prev) prev(); done(true); };
+        const s = document.createElement('script');
+        s.src = 'https://www.youtube.com/iframe_api';
+        s.onerror = () => done(false);
+        document.head.append(s);
+        setTimeout(() => done(false), 9000);
+      });
+    }
+    return ytLoad;
+  }
+
+  function showOffline(frame, it, message) {
+    frame.classList.remove('is-playing');
+    frame.replaceChildren(h('div', { class: 'p-offline' },
+      h('p', { class: 'hand' }, message || "You're offline."),
+      h('p', {}, it.downloaded ? 'Your download is ready in the YouTube app.' : 'Open it in YouTube to watch.'),
+      h('a', { class: 'btn btn-red btn-big', href: ytLink(it), target: '_blank', rel: 'noopener' }, icon('ext'), 'Open in YouTube')));
+  }
+
+  function saveProgress() {
+    if (!ytp || !currentId || typeof ytp.getCurrentTime !== 'function') return;
+    const it = get(currentId); if (!it) return;
+    const t = Math.floor(ytp.getCurrentTime() || 0);
+    const d = Math.floor(ytp.getDuration() || 0);
+    if (d) it.dur = d;
+    if (t > 5 && !(d && t > d - 15)) it.t = t;
+    save();
+  }
+  function onYtState(e) {
+    const S = window.YT && window.YT.PlayerState;
+    if (!S) return;
+    if (e.data === S.PLAYING) {
+      $('#pFrame').classList.add('is-playing');
+      clearInterval(ytTimer); ytTimer = setInterval(saveProgress, 5000);
+    } else if (e.data === S.PAUSED) {
+      clearInterval(ytTimer); saveProgress();
+    } else if (e.data === S.ENDED) {
+      clearInterval(ytTimer);
+      const it = get(currentId);
+      if (it) { it.watched = true; it.t = 0; save(); syncPlayerButtons(); }
+    }
   }
 
   function openPlayer(id) {
     const it = get(id);
     if (!it) return;
     currentId = id;
+    const seq = ++playerSeq;
     $('#pTitle').textContent = titleOf(it);
     $('#pChannel').textContent = it.channel || '';
-    const open = $('#pOpen');
-    open.href = `https://youtu.be/${id}`;
-    open.replaceChildren(icon('ext'), 'Open in YouTube');
+    $('#pOpen').replaceChildren(icon('ext'), 'Open in YouTube');
+    $('#pExtra').hidden = true;
+    $('#pMore').setAttribute('aria-expanded', 'false');
     resetRemoveBtn();
     const frame = $('#pFrame');
-    frame.replaceChildren();
-    if (navigator.onLine) {
-      frame.append(h('iframe', {
-        src: `https://www.youtube-nocookie.com/embed/${id}?autoplay=1&rel=0&playsinline=1`,
-        title: titleOf(it),
-        allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen',
-        allowfullscreen: true,
-        referrerpolicy: 'strict-origin-when-cross-origin',
-      }));
-    } else {
-      frame.append(h('div', { class: 'p-offline' },
-        h('p', { class: 'hand' }, "You're offline."),
-        h('p', {}, 'Tap Open in YouTube to play your download.')));
-    }
+    frame.classList.remove('is-playing');
+    frame.replaceChildren(h('div', { class: 'p-poster' }, thumbImg(id, false), h('span', { class: 'spinner', 'aria-hidden': 'true' })));
     syncPlayerButtons();
     if (!dlg.open) dlg.showModal();
+
+    if (!navigator.onLine) { showOffline(frame, it); return; }
+    loadYT().then((ok) => {
+      if (seq !== playerSeq || !dlg.open) return;
+      if (!ok) { showOffline(frame, it, "Couldn't reach YouTube."); return; }
+      const mount = h('div', { id: 'ytMount' });
+      frame.append(mount);
+      ytp = new window.YT.Player(mount, {
+        host: 'https://www.youtube-nocookie.com',
+        videoId: id,
+        playerVars: { autoplay: 1, playsinline: 1, rel: 0, start: inProgress(it) ? it.t : 0, origin: location.origin },
+        events: {
+          onStateChange: onYtState,
+          onError: () => { if (seq === playerSeq) showOffline(frame, it, "This one can't play inside Dibs."); },
+        },
+      });
+    });
+  }
+
+  function closePlayerCleanup() {
+    clearInterval(ytTimer);
+    try { saveProgress(); } catch { /* player already gone */ }
+    try { if (ytp && ytp.destroy) ytp.destroy(); } catch { /* ignore */ }
+    ytp = null;
+    playerSeq++;
+    $('#pFrame').replaceChildren();
+    currentId = null;
+    render();
   }
 
   function removeItem(id) {
     items = items.filter((i) => i.id !== id);
     lists.forEach((l) => { l.ids = l.ids.filter((x) => x !== id); });
-    save(); saveLists();
+    tombs.i[id] = Date.now();
+    currentId = null;           // nothing to save progress for
+    save();
     if (dlg.open) dlg.close();
     render();
     toast('Removed.');
   }
 
-  dlg.addEventListener('close', () => { $('#pFrame').replaceChildren(); currentId = null; });
+  dlg.addEventListener('close', closePlayerCleanup);
   dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
   $('#pClose').addEventListener('click', () => dlg.close());
+  $('#pMore').addEventListener('click', (e) => {
+    const open = $('#pExtra').hidden;
+    $('#pExtra').hidden = !open;
+    e.currentTarget.setAttribute('aria-expanded', String(open));
+  });
   $('#pWatched').addEventListener('click', () => {
     const it = get(currentId); if (!it) return;
-    it.watched = !it.watched; save(); render();
+    it.watched = !it.watched; if (it.watched) it.t = 0;
+    save(); syncPlayerButtons();
   });
   $('#pDownloaded').addEventListener('click', () => {
     const it = get(currentId); if (!it) return;
-    it.downloaded = !it.downloaded; save(); render();
-    toast(it.downloaded ? 'It will show under Ready offline.' : 'Taken off Ready offline.');
+    it.downloaded = !it.downloaded; save(); syncPlayerButtons();
+    toast(it.downloaded ? 'It will show under Downloaded.' : 'Taken off Downloaded.');
   });
   $('#pRemove').addEventListener('click', (e) => {
     const btn = e.currentTarget;
@@ -685,13 +960,26 @@
     btn.replaceChildren(icon('trash'), 'Tap again to remove');
     removeTimer = setTimeout(resetRemoveBtn, 3000);
   });
+  window.addEventListener('pagehide', () => { try { saveProgress(); } catch { /* ignore */ } });
 
   document.addEventListener('click', (e) => {
     const t = e.target.closest('[data-play]');
     if (t) openPlayer(t.dataset.play);
   });
 
-  /* ---------- search and filters ---------- */
+  /* ---------- tabs, search, sort, filters ---------- */
+  $$('.tab-btn').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
+
+  function toggleRow(btn, row) {
+    const open = row.hidden;
+    row.hidden = !open;
+    btn.setAttribute('aria-expanded', String(open));
+    return open;
+  }
+  $('#searchBtn').addEventListener('click', (e) => {
+    if (toggleRow(e.currentTarget, $('#searchRow'))) $('#searchInput').focus();
+  });
+  $('#optsBtn').addEventListener('click', (e) => { toggleRow(e.currentTarget, $('#optsRow')); });
   $('#searchInput').addEventListener('input', (e) => { query = e.target.value.trim(); render(); });
   $$('.chip').forEach((chip) => chip.addEventListener('click', () => {
     filter = chip.dataset.filter;
@@ -699,14 +987,13 @@
     animate = true;
     render();
   }));
-
   $('#sortSel').addEventListener('change', (e) => { sort = e.target.value; animate = true; render(); });
 
   document.addEventListener('click', (e) => {
     const l = e.target.closest('[data-list]');
     if (l) { setView({ listId: l.dataset.list }); return; }
     const c = e.target.closest('[data-creator]');
-    if (c) { setView(creator === c.dataset.creator ? {} : { creator: c.dataset.creator }); return; }
+    if (c) { setView({ creator: c.dataset.creator }); return; }
     if (e.target.closest('[data-newlist]')) openListDlg();
   });
 
@@ -715,6 +1002,7 @@
   const dock = $('#dock');
   let st = null;
   let swallowClick = false;
+  const dragging = () => !!(st && st.active);
 
   function buildDock() {
     const tiles = lists.map((l) => h('div', { class: `dock-tile c-${l.color}`, 'data-drop': l.id },
@@ -762,7 +1050,7 @@
     requestAnimationFrame(tick);
   }
 
-  function finishDrag(commit) {
+  function finishDrag(commitDrop) {
     const s = st; st = null;
     if (!s) return;
     clearTimeout(s.timer);
@@ -774,7 +1062,7 @@
     dock.classList.remove('open');
     swallowClick = true;
     setTimeout(() => { swallowClick = false; }, 400);
-    const t = commit && s.target;
+    const t = commitDrop && s.target;
     if (!t) return;
     if (t.dataset.drop) {
       const k = t.dataset.drop;
@@ -854,29 +1142,21 @@
     addFromText(textFromDrop(e.dataTransfer));
   });
 
-  /* ---------- send list / backup / bookmarklet ---------- */
-  const phoneDlg = $('#phoneDlg');
+  /* ---------- menu: sync, backup, link ---------- */
+  const menuDlg = $('#menuDlg');
   async function copyText(text, field) {
     try { await navigator.clipboard.writeText(text); return true; } catch { /* fall through */ }
     try { field.focus(); field.select(); field.setSelectionRange(0, text.length); return document.execCommand('copy'); } catch { return false; }
   }
-  $('#phoneBtn').addEventListener('click', () => {
+  $('#menuBtn').addEventListener('click', () => {
     const base = location.origin + location.pathname;
-    const field = $('#linkField');
-    field.value = items.length ? `${base}#import=${encodeList()}` : base;
+    $('#linkField').value = items.length ? `${base}#import=${encodeList()}` : base;
     $('#fileWarn').hidden = location.protocol !== 'file:';
-    const bm = $('#bookmarklet');
-    if (location.protocol.startsWith('http')) {
-      bm.setAttribute('href', `javascript:(function(){window.open(${JSON.stringify(base)}+'?add='+encodeURIComponent(location.href),'_blank')})()`);
-      $('#bmSec').hidden = false;
-    } else {
-      $('#bmSec').hidden = true;
-    }
-    phoneDlg.showModal();
+    menuDlg.showModal();
+    renderSyncSection();
   });
-  $('#phoneClose').addEventListener('click', () => phoneDlg.close());
-  phoneDlg.addEventListener('click', (e) => { if (e.target === phoneDlg) phoneDlg.close(); });
-  $('#bookmarklet').addEventListener('click', (e) => { e.preventDefault(); toast('Drag this button up to your bookmarks bar.'); });
+  $('#menuClose').addEventListener('click', () => menuDlg.close());
+  menuDlg.addEventListener('click', (e) => { if (e.target === menuDlg) menuDlg.close(); });
   $('#copyLink').addEventListener('click', async () => {
     toast((await copyText($('#linkField').value, $('#linkField'))) ? 'Link copied.' : 'Select the link and copy it.');
   });
@@ -896,9 +1176,9 @@
       const list = Array.isArray(data) ? data : data.items;
       const n = mergeIn(Array.isArray(list) ? list : []);
       const m = mergeLists(Array.isArray(data.playlists) ? data.playlists : []);
-      save(); saveLists(); render(); hydrate();
-      phoneDlg.close();
-      toast(n || m ? `Restored ${n} ${n === 1 ? 'video' : 'videos'}${m ? ` and ${m} ${m === 1 ? 'playlist' : 'playlists'}` : ''}.` : 'Nothing new in that file.');
+      save(); render(); hydrate();
+      menuDlg.close();
+      toast(n || m ? `Restored ${plural(n, 'video', 'videos')}${m ? ` and ${plural(m, 'playlist', 'playlists')}` : ''}.` : 'Nothing new in that file.');
     } catch { toast("That file isn't a Dibs backup."); }
   });
 
@@ -914,7 +1194,7 @@
   }
 
   function syncOnline() { $('#offlineBar').hidden = navigator.onLine; }
-  window.addEventListener('online', () => { syncOnline(); hydrate(); });
+  window.addEventListener('online', () => { syncOnline(); hydrate(); scheduleSync(300); });
   window.addEventListener('offline', syncOnline);
 
   let resizeTimer = 0;
@@ -932,6 +1212,31 @@
     });
   }
 
+  /* ---------- auto-clear ---------- */
+  function sweep(quiet) {
+    if (!prefs.expire) return;
+    const gone = items.filter((i) => i.id !== currentId && !kept(i) && msLeft(i) <= 0);
+    if (!gone.length) return;
+    const now = Date.now();
+    for (const i of gone) tombs.i[i.id] = now;
+    const ids = new Set(gone.map((i) => i.id));
+    items = items.filter((i) => !ids.has(i.id));
+    save();
+    render();
+    if (!quiet) toast(gone.length === 1 ? 'Cleared 1 video older than 3 days.' : `Cleared ${gone.length} videos older than 3 days.`);
+  }
+  function syncAutoBtn() {
+    const b = $('#autoClear');
+    b.setAttribute('aria-pressed', String(prefs.expire));
+    b.textContent = prefs.expire ? 'On' : 'Off';
+  }
+  $('#autoClear').addEventListener('click', () => {
+    prefs.expire = !prefs.expire; writeJSON(PKEY, prefs); syncAutoBtn();
+    if (prefs.expire) sweep(); else render();
+  });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) sweep(); });
+  setInterval(() => sweep(), 3600000);
+
   /* ---------- start ---------- */
   function handleLaunch() {
     const p = new URLSearchParams(location.search);
@@ -944,14 +1249,17 @@
 
   setupTip();
   syncOnline();
+  syncAutoBtn();
   render();
+  sweep();
   handleLaunch();
   hydrate();
+  scheduleSync(300);
 
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     navigator.serviceWorker.register('sw.js').catch(() => { /* offline shell is a bonus, the app still works */ });
   }
 
-  // Exposed for the parser test only.
-  window.__dibs = { idsFromText };
+  // Exposed for tests only.
+  window.__dibs = { idsFromText, startFromText };
 })();
